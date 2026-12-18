@@ -170,6 +170,7 @@ type transition struct {
 	colorK                             channel
 	colorMoving, colorSet              bool
 	colorFrame                         uint64
+	colorPaint                         uint64
 	// ghost is the copy of the element going, which moves from gone,
 	// where it showed as it went; opacity is its own, and turn its
 	// transform then.
@@ -809,7 +810,8 @@ func ghostOf(e *node) *node {
 
 // animateColors moves e's background and border colors, once its styleFn
 // set them, as its Transition asks: even while the desktop asks for less
-// motion, as changing colors moves nothing.
+// motion, as changing colors moves nothing. Color-only transitions advance
+// on repaintFrame without rebuilding the view or layout tree.
 func (rt *engine) animateColors(e *node, r *transition) {
 	if r.properties()&propColors == 0 {
 		return
@@ -828,7 +830,7 @@ func (rt *engine) animateColors(e *node, r *transition) {
 			r.colorK = channel{at: now}
 			headFor(&r.colorK, 1, r.animation(), now)
 		}
-		r.colorSet, r.colorTarget, r.colorFrame = true, target, rt.frame
+		r.colorSet, r.colorTarget, r.colorFrame, r.colorPaint = true, target, rt.frame, rt.paints
 		r.colorShown = target
 		if r.colorMoving {
 			r.colorK.advance(now)
@@ -837,8 +839,24 @@ func (rt *engine) animateColors(e *node, r *transition) {
 			} else {
 				k := max(0, min(float32(r.colorK.value), 1))
 				r.colorShown = [2]Color{mixPremultiplied(r.colorFrom[0], target[0], k), mixPremultiplied(r.colorFrom[1], target[1], k)}
-				rt.animating = true
+				rt.repainting, rt.repaintFull, rt.untracked = true, true, true
 			}
+		}
+		if m := r.t.Match; m != nil {
+			if rec := rt.matched[m]; rec != nil && rec.id == e.id {
+				rec.colors = r.colorShown
+			}
+		}
+	} else if r.colorMoving && r.colorPaint != rt.paints {
+		r.colorPaint = rt.paints
+		r.colorK.advance(now)
+		if !r.colorK.moving && !r.colorK.pending {
+			r.colorMoving = false
+			r.colorShown = r.colorTarget
+		} else {
+			k := max(0, min(float32(r.colorK.value), 1))
+			r.colorShown = [2]Color{mixPremultiplied(r.colorFrom[0], r.colorTarget[0], k), mixPremultiplied(r.colorFrom[1], r.colorTarget[1], k)}
+			rt.repainting, rt.repaintFull, rt.untracked = true, true, true
 		}
 		if m := r.t.Match; m != nil {
 			if rec := rt.matched[m]; rec != nil && rec.id == e.id {

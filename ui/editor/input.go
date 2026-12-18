@@ -393,6 +393,36 @@ func (ed *editor) pointerMove(ev ui.InputEvent) bool {
 
 func (ed *editor) wheel(ev ui.InputEvent) bool {
 	ed.hover.close()
+	if ev.Precise || ed.reduceMotion {
+		ed.cancelWheel()
+		return ed.wheelDirect(ev)
+	}
+	g := ed.wheelState()
+	moved := false
+	if ev.DY != 0 && !ed.o.fitContent {
+		maxY := ed.maxScrollSharedY()
+		curY := ed.scrollY
+		if s := ed.o.sharedScroll; s != nil {
+			curY = s.y
+		}
+		at := max(0, min(curY+g.y.ahead(), maxY))
+		if max(0, min(at+float64(ev.DY), maxY)) != at {
+			g.y.retarget(ev.Time, float64(ev.DY))
+			moved = true
+		}
+	}
+	if ev.DX != 0 && !ed.view.wrap {
+		maxX := float64(ed.maxScrollSharedX())
+		at := max(0, min(float64(ed.scrollX)+g.x.ahead(), maxX))
+		if max(0, min(at+float64(ev.DX), maxX)) != at {
+			g.x.retarget(ev.Time, float64(ev.DX))
+			moved = true
+		}
+	}
+	return moved
+}
+
+func (ed *editor) wheelDirect(ev ui.InputEvent) bool {
 	moved := false
 	if ev.DY != 0 && !ed.o.fitContent {
 		before := ed.scrollY
@@ -466,6 +496,7 @@ func (ed *editor) scrollbarPress(ev ui.InputEvent, horizontal bool) bool {
 func (ed *editor) dragScrollbar(ev ui.InputEvent) {
 	bar := ed.bar(ed.scrollbar.horizontal)
 	if ed.scrollbar.horizontal {
+		ed.wheelState().x.reset()
 		ed.scrollX = bar.OffsetAt(ev.X - ed.scrollbar.grab)
 		if s := ed.o.sharedScroll; s != nil {
 			s.setX(ed.scrollX)
@@ -814,6 +845,7 @@ func (ed *editor) autoscroll() bool {
 		// The vertical scroll bar's column counts as past the right edge, so
 		// that an editor at the screen's edge still scrolls right.
 		if dx := past(ed.pointer.X, ed.textX, ed.r.W-ed.trackWidth()); dx != 0 {
+			ed.wheelState().x.reset()
 			x := ed.scrollX + edgeSpeed(dx)
 			if s := ed.o.sharedScroll; s != nil {
 				s.setX(x)

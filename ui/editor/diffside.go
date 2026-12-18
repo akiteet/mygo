@@ -39,7 +39,7 @@ func (s *diffSide) hunkOf(line int) int {
 	return -1
 }
 
-func (s *diffSide) colors(ed *editor) diffColors { return ed.theme.diff(isDark(ed.theme.Background)) }
+func (s *diffSide) colors(ed *editor) diffColors { return ed.diffColors() }
 
 func (s *diffSide) lineStyle(line int) lineLook {
 	d := s.d
@@ -52,10 +52,10 @@ func (s *diffSide) lineStyle(line int) lineLook {
 		dc := s.colors(ed)
 		if s.old {
 			st.bg, st.gutter, st.number = dc.deletedLine, dc.deletedGutter, dc.deleted
-			st.bar, st.stripes, st.sign = dc.deleted, true, "-"
+			st.bar, st.wordBg, st.sign = dc.deleted, dc.deletedWord, "-"
 		} else {
 			st.bg, st.gutter, st.number = dc.addedLine, dc.addedGutter, dc.added
-			st.bar, st.sign = dc.added, "+"
+			st.bar, st.wordBg, st.sign = dc.added, dc.addedWord, "+"
 		}
 		if d.NoBackground {
 			st.bg, st.gutter = ui.Color{}, ui.Color{}
@@ -125,7 +125,7 @@ func (s *diffSide) paintBlock(p *ui.Painter, ed *editor, b *block, r ui.Rect, to
 		// shake the stripes as the view scrolls.
 		text := ui.Rect{X: r.X + ed.gutterW, Y: r.Y, W: r.W - ed.gutterW, H: r.H}
 		corner := [2]float64{float64(text.X), float64(ed.r.Y) + top + float64(b.height) - ed.scrollY}
-		c := ct.Text.Alpha(0.07)
+		c := ct.Text.Alpha(0.035)
 		p.Clip(text, 0, func() {
 			fillerStripes(p.Visible(), corner, func(from, to [2]float32) {
 				p.StrokePolyline([][2]float32{from, to}, 1, c)
@@ -206,7 +206,7 @@ func (s *diffSide) paintDeleted(p *ui.Painter, ed *editor, b *block, r ui.Rect) 
 			ed.view.paintRow(p, &lineLayout{disp: num}, &nr, r.X+ed.gutterW-4-ed.view.charWidth*0.5-lay.Width, pl.y, &nc, func(int, ui.Color) ui.Color { return col })
 		}
 		if d.Indicators == DiffBars {
-			ed.paintBar(p, ui.Rect{X: r.X, Y: pl.y, W: 4, H: pl.h}, lineLook{bar: dc.deleted, stripes: true})
+			ed.paintBar(p, ui.Rect{X: r.X, Y: pl.y, W: 3, H: pl.h}, lineLook{bar: dc.deleted})
 		}
 	}
 	p.Clip(text, 0, func() {

@@ -35,8 +35,8 @@ type diffGap struct {
 const diffSeparatorHeight = 32
 
 // prepare makes the hidden lines and the blocks of each side, again only
-// when what they come of changed.
-func (d *DiffState) prepare() {
+// when what they come of changed, and reports whether anything updated.
+func (d *DiffState) prepare() bool {
 	d.model.update()
 	unified := d.Layout == DiffUnified
 	edA, edB := &d.eds[0], &d.eds[1]
@@ -49,7 +49,7 @@ func (d *DiffState) prepare() {
 		wrapsA: viewA.heights.wraps.version, wrapsB: viewB.heights.wraps.version, lh: viewB.lineHeight, wrap: d.Wrap,
 		expAll: d.ExpandUnchanged, inline: d.Inline, nOld: viewA.text.LineCount(), nNew: viewB.text.LineCount()}
 	if d.prepared == key {
-		return
+		return false
 	}
 	// Measure the wraps of the lines of the hunks, which spacers align.
 	if d.Wrap {
@@ -149,7 +149,7 @@ func (d *DiffState) prepare() {
 			blkB = append(blkB, block{kind: blockAnnotation, line: line, below: true, height: height, id: line})
 		}
 		d.setSide(1, hideB, sticky(append(blkB, lateB...)))
-		return
+		return true
 	}
 	// Side by side: walk the rows of each hunk, the shorter side's lines
 	// pushed down by the offset pairing them best, each row as high as
@@ -263,6 +263,7 @@ func (d *DiffState) prepare() {
 	unchanged(prevA, prevB, min(sides[0].n-prevA, sides[1].n-prevB))
 	d.setSide(0, hideA, sticky(append(blkA, lateA...)))
 	d.setSide(1, hideB, sticky(append(blkB, lateB...)))
+	return true
 }
 
 // sticky keeps the blocks that stand for lines, as separators, deleted

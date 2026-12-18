@@ -198,6 +198,11 @@ type ListState struct {
 	// stop there (glideWheels).
 	scrolled bool
 
+	// builtMinY and builtMaxY are the scrollY bounds covered by the rows
+	// laid out in builtFrame (including overscan), so wheel glides within
+	// them can advance in repaintFrame without rebuilding the List.
+	builtMinY, builtMaxY float64
+	builtFrame           uint64
 	// width, gap and padTop are those the rows were placed with: the width
 	// of the rows, the gap between them, and where the first starts below
 	// the list's top. border is its top border.
@@ -1538,6 +1543,17 @@ func (e *node) layoutList(w, h float32) {
 	}
 	e.contentW, e.contentH = float64(cw+e.padX()), content
 	e.scrollBase = scroll
+	if lo == 0 {
+		s.builtMinY = 0
+	} else {
+		s.builtMinY = scroll + (yLo - top)
+	}
+	if hi == n-1 {
+		s.builtMaxY = max(0, content-H)
+	} else {
+		s.builtMaxY = scroll + (yHi + ht(hi) - bottom)
+	}
+	s.builtFrame = e.c.rt.frame
 	st.scrollTo(st.scrollX, scroll)
 	s.inset = inset
 	s.remember(e, first, last, hi == n-1 && end()-glide <= H+0.5, scroll)

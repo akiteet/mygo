@@ -172,3 +172,162 @@ func TestWheelRevealTakesOver(t *testing.T) {
 		t.Errorf("the first box brought into view on the way: at %v", offset())
 	}
 }
+
+func TestWheelSpringPreservesVelocityOnRetarget(t *testing.T) {
+	var s ScrollState
+	tt := newRepaintTester(func(c *context) {
+		coreScroll(c).Fill().TrackScroll(&s).Children(func() {
+			coreBox(c).Height(2000).Shrink(0)
+		})
+	})
+	tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 50, DY: 100})
+	tt.frame(0)
+	tt.frame(30 * time.Millisecond)
+	st := tt.rt.states[tt.rt.c.root.first.id]
+	if st.wheel == nil || st.wheel.y.velocity <= 0 {
+		t.Fatalf("expected positive velocity mid-glide, got %+v", st.wheel)
+	}
+	vBefore := st.wheel.y.velocity
+	// Second notch mid-glide preserves existing spring velocity rather than resetting to 0.
+	tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 50, DY: 100})
+	vAfter := st.wheel.y.velocity
+	if vAfter < vBefore*0.9 {
+		t.Errorf("velocity dropped on retarget: before %v, after %v", vBefore, vAfter)
+	}
+	// Settle completely at 200 without overshoot (critically damped).
+	for range 40 {
+		tt.frame(16 * time.Millisecond)
+		if s.Y > 200.01 {
+			t.Fatalf("critically-damped spring overshot target 200: %v", s.Y)
+		}
+		if st.wheel == nil {
+			break
+		}
+	}
+	if s.Y != 200 {
+		t.Errorf("settled at %v, want 200", s.Y)
+	}
+}
+
+func TestWheelGlidesUseRepaintFrameAndPreserveHover(t *testing.T) {
+	hoveredBtn := false
+	tt := newRepaintTester(func(c *context) {
+		coreScroll(c).Fill().Children(func() {
+			coreBox(c).Height(120).Shrink(0)
+			b := coreButton(c, "Target").Height(40).Shrink(0)
+			hoveredBtn = b.Hovered()
+			coreBox(c).Height(800).Shrink(0)
+		})
+	})
+	// Pointer at (50, 50) is over the top spacer, above the button (at y=120..160).
+	tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerMove, X: 50, Y: 50})
+	tt.frame(0)
+	if hoveredBtn {
+		t.Fatal("button hovered before scrolling")
+	}
+	// Wheel down by 40 DIPs (button moves to y=80..120, still below pointer):
+	// glide ticks must run on repaintFrame without rebuilding the view.
+	tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 50, Y: 50, DY: 40})
+	tt.frame(0)
+	builds := tt.builds
+	repaints := 0
+	for range 20 {
+		built, more := tt.frame(16 * time.Millisecond)
+		if !built {
+			repaints++
+		}
+		if !more {
+			break
+		}
+	}
+	if repaints == 0 || tt.builds != builds {
+		t.Errorf("expected repaintFrame-only wheel glide: repaints=%d, extra builds=%d", repaints, tt.builds-builds)
+	}
+	// Wheel down by another 50 DIPs (total 90 -> button moves to y=30..70 under pointer at y=50):
+	// hit-testing updates during repaintFrame and triggers hover on the button.
+	tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 50, Y: 50, DY: 50})
+	tt.frame(0)
+	for range 30 {
+		_, more := tt.frame(16 * time.Millisecond)
+		if !more {
+			break
+		}
+	}
+	if !hoveredBtn {
+		t.Error("button scrolled under stationary pointer was not hovered")
+	}
+}
+
+func TestWheelListRepaintWithinOverscanAndRebuildsBeyond(t *testing.T) {
+	var ls ListState
+	tt := newRepaintTester(func(c *context) {
+		coreList(c, &ls, 200, func(i int) {
+			coreBox(c).Height(40).Children(func() {
+				coreTextf(c, "row-%d", i)
+			})
+		}).Fill()
+	})
+	// Viewport is 100px high, rows are 40px high, overscan is 2 rows (80px).
+	// A 60px wheel glide stays inside overscan and uses repaintFrame during motion.
+	tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 50, DY: 60})
+	tt.frame(0)
+	builds := tt.builds
+	repaints := 0
+	for range 20 {
+		built, more := tt.frame(16 * time.Millisecond)
+		if !built {
+			repaints++
+		}
+		if !more {
+			break
+		}
+	}
+	if repaints == 0 {
+		t.Errorf("expected at least one repaintFrame within List overscan, got 0 (builds=%d)", tt.builds-builds)
+	}
+	// A large 400px scroll crosses overscan and builds new rows cleanly.
+	tt.rt.event(platform.SurfaceEvent{Kind: platform.PointerScroll, X: 100, Y: 50, DY: 400})
+	tt.frame(0)
+	for range 30 {
+		_, more := tt.frame(16 * time.Millisecond)
+		if !more {
+			break
+		}
+	}
+	if !tt.HasText("row-12") {
+		t.Errorf("virtualized List did not build newly scrolled-in row-12; texts=%v", tt.Texts())
+	}
+}
+
+func TestColorOnlyTransitionUsesRepaintFrame(t *testing.T) {
+	bg := RGB(0, 0, 255)
+	tt := newRepaintTester(func(c *context) {
+		coreBox(c).Size(60, 60).Background(bg).Transition(ElementTransition{
+			Colors:   true,
+			Duration: 100 * time.Millisecond,
+			Ease:     Linear,
+		})
+	})
+	bg = RGB(255, 0, 0)
+	tt.rt.changed()
+	if built, more := tt.frame(0); !built || !more {
+		t.Fatalf("initial change: built=%v more=%v", built, more)
+	}
+	builds := tt.builds
+	built, more := tt.frame(50 * time.Millisecond)
+	if built || !more || tt.builds != builds {
+		t.Fatalf("mid-fade should use repaintFrame: built=%v more=%v extraBuilds=%d", built, more, tt.builds-builds)
+	}
+	p := tt.Image().RGBAAt(30, 30)
+	if p.R < 110 || p.R > 145 || p.B < 110 || p.B > 145 {
+		t.Errorf("mid-fade color %v, want purple (~128,0,128)", p)
+	}
+	built, more = tt.frame(60 * time.Millisecond)
+	if built || more || tt.builds != builds {
+		t.Fatalf("settle frame should finish in repaintFrame: built=%v more=%v extraBuilds=%d", built, more, tt.builds-builds)
+	}
+	p = tt.Image().RGBAAt(30, 30)
+	if p.R != 255 || p.B != 0 {
+		t.Errorf("settled color %v, want pure red", p)
+	}
+}

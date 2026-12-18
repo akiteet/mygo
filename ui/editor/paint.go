@@ -33,9 +33,76 @@ type frame struct {
 	rects       []ui.Rect
 }
 
+// editorLayoutKey captures every input read by editor.layout so identical
+// calls within or across frames skip redundant height/span work.
+type editorLayoutKey struct {
+	w, h, scale float32
+	buf         *Buffer
+	lines       int
+	wrap        bool
+	wrapCol     int
+	lineHeight  float32
+	tabSize     int
+	font        ui.Font
+	signs       bool
+	minDigits   int
+	numbersOn   bool
+	folding     bool
+	hasDecor    bool
+	hasDiffBase bool
+	gutterMarks int
+	foldsHash   uint64
+	blocksV     int
+	fitContent  bool
+	noScrollbar bool
+	valid       bool
+}
+
+func (ed *editor) layoutKeyOf(w, h, scale float32) editorLayoutKey {
+	var foldsHash uint64
+	if len(ed.folds) > 0 {
+		foldsHash = 14695981039346656037
+		for _, f := range ed.folds {
+			foldsHash = (foldsHash ^ uint64(f.start)) * 1099511628211
+			foldsHash = (foldsHash ^ uint64(f.end)) * 1099511628211
+		}
+	}
+	blocksV := 0
+	if ds, ok := ed.o.decor.(*diffSide); ok && ds.d != nil {
+		blocksV = ds.d.blocksV
+	}
+	return editorLayoutKey{
+		w: w, h: h, scale: scale,
+		buf:         ed.view.buf,
+		lines:       ed.view.text.LineCount(),
+		wrap:        ed.o.wrap != ed.toggledWrap,
+		wrapCol:     ed.o.wrapColumn,
+		lineHeight:  ed.o.lineHeight,
+		tabSize:     ed.tabSize(),
+		font:        ed.o.font,
+		signs:       ed.o.signs,
+		minDigits:   ed.o.minDigits,
+		numbersOn:   ed.numbersOn(),
+		folding:     ed.o.folding,
+		hasDecor:    ed.o.decor != nil,
+		hasDiffBase: ed.o.diffBase != nil,
+		gutterMarks: len(ed.o.gutterMarks),
+		foldsHash:   foldsHash,
+		blocksV:     blocksV,
+		fitContent:  ed.o.fitContent,
+		noScrollbar: ed.o.noScrollbar,
+		valid:       true,
+	}
+}
+
+func (ed *editor) needsLayout(w, h, scale float32) bool {
+	return ed.layoutKeyOf(w, h, scale) != ed.layoutKey
+}
+
 // layout sets the view's geometry for a frame of size w by h, before
 // painting, from the last frame's scale.
 func (ed *editor) layout(w, h, scale float32) {
+	key := ed.layoutKeyOf(w, h, scale)
 	v := &ed.view
 	v.setStyle(ed.o.font, ed.o.lineHeight, scale, ed.tabSize())
 	ed.gutterW = ed.gutterWidth()
@@ -69,6 +136,7 @@ func (ed *editor) layout(w, h, scale float32) {
 	}
 	v.heights.setHidden(hidden)
 	v.heights.setBlocks(blocks)
+	ed.layoutKey = key
 }
 
 func mergeSpans(spans []lineSpan) []lineSpan {
@@ -89,7 +157,9 @@ func (ed *editor) paint(p *ui.Painter, r ui.Rect) {
 	v := &ed.view
 	ed.frameNow = p.Now()
 	ed.r = r
-	ed.layout(r.W, r.H, p.Scale())
+	if ed.needsLayout(r.W, r.H, p.Scale()) {
+		ed.layout(r.W, r.H, p.Scale())
+	}
 	more := false
 	if !v.measureWraps(ed.anchorLine, 4*time.Millisecond) {
 		more = true
@@ -97,6 +167,9 @@ func (ed *editor) paint(p *ui.Painter, r ui.Rect) {
 	if ed.o.sharedScroll == nil {
 		ed.restoreScroll()
 		ed.doReveal()
+		if !ed.o.fitContent && ed.o.decor == nil && ed.advanceWheel(p.Now()) && !ed.complete.open() && !ed.hover.shown {
+			p.AnimationFrame()
+		}
 	}
 	if ed.autoscroll() {
 		p.AnimationFrame()
@@ -500,10 +573,13 @@ func (ed *editor) caretWidth(l *lineLayout, row *rowLayout, at int, x float32) f
 }
 
 func (s lineLook) word(ct *Theme, ed *editor) ui.Color {
+	if s.wordBg.A > 0 {
+		return s.wordBg
+	}
 	if s.bar.A == 0 {
 		return ct.Occurrence
 	}
-	return s.bar.Alpha(0.22)
+	return s.bar.Alpha(0.18)
 }
 
 // runeAt returns i, or the start of the character holding byte i of s.
@@ -716,7 +792,7 @@ func (ed *editor) paintGutter(p *ui.Painter, r ui.Rect, f *frame) {
 				}
 			}
 			if style.bar.A > 0 {
-				ed.paintBar(p, ui.Rect{X: r.X, Y: y, W: 4, H: rowsH}, style)
+				ed.paintBar(p, ui.Rect{X: r.X, Y: y, W: 3, H: rowsH}, style)
 			}
 			// Fold markers: always on folded lines, on the others while the
 			// pointer is over the gutter.
@@ -743,32 +819,9 @@ func (ed *editor) paintGutter(p *ui.Painter, r ui.Rect, f *frame) {
 	})
 }
 
-// paintBar draws a diff's change bar: solid for additions, striped for
-// deletions, as Pierre's, so the two differ without their colors. The
-// stripes keep to the content, not to r, so those of consecutive lines
-// make one pattern, which scrolls with them.
+// paintBar draws a diff's change bar as a clean, solid vertical accent strip.
 func (ed *editor) paintBar(p *ui.Painter, r ui.Rect, s lineLook) {
-	if !s.stripes {
-		p.Fill(r, s.bar, 0)
-		return
-	}
-	barStripes(r, float64(r.Y-ed.r.Y)+ed.scrollY, func(sr ui.Rect) { p.Fill(sr, s.bar, 0) })
-}
-
-// barStripes calls fn with the stripes of a deletion bar r whose top is
-// at top in the content: 2 DIPs every 4 from the content's top, cut to r.
-func barStripes(r ui.Rect, top float64, fn func(ui.Rect)) {
-	const period, width = 4, 2
-	phase := math.Mod(top, period)
-	if phase < 0 {
-		phase += period
-	}
-	for y := r.Y - float32(phase); y < r.Y+r.H; y += period {
-		y0, y1 := max(y, r.Y), min(y+width, r.Y+r.H)
-		if y1 > y0 {
-			fn(ui.Rect{X: r.X, Y: y0, W: r.W, H: y1 - y0})
-		}
-	}
+	p.Fill(r, s.bar, 0)
 }
 
 // barIn returns a scroll bar in the window, the element at r.

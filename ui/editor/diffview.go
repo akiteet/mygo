@@ -425,14 +425,47 @@ func DiffView(c *ui.Context, d *DiffState) ui.Element {
 		if d.Indicators == DiffClassic {
 			o.signs = true
 		}
+		// Advance layout, blocks, reveal, and smooth wheel before building
+		// separators and overlays so they render at the live scroll offset
+		// with zero 1-frame lag.
+		ed := &d.eds[1]
+		ed.init(d.New, o, t)
+		ed.sync()
+		if !d.FitContent && ed.r.W > 0 {
+			scale := max(1, ed.view.scale)
+			if ed.needsLayout(ed.r.W, ed.r.H, scale) {
+				ed.layout(ed.r.W, ed.r.H, scale)
+			}
+			d.oldView.setStyle(ed.view.font, ed.o.lineHeight, scale, ed.tabSize())
+			d.oldView.setWrap(ed.view.wrap, ed.view.wrapWidth)
+			if d.prepare() {
+				ed.layout(ed.r.W, ed.r.H, scale)
+			}
+			ed.restoreScroll()
+			ed.doReveal()
+			if ed.advanceWheel(c.Now()) && d.hasScrollOverlays() {
+				c.AnimationFrame()
+			}
+		}
 		root := ui.Box(c).Direction(ui.LeftToRight).Clip()
 		root.Draw(func(p *ui.Painter, r ui.Rect) {
 			ed := &d.eds[1]
-			ed.layout(r.W, r.H, p.Scale())
-			d.oldView.setStyle(ed.view.font, ed.o.lineHeight, p.Scale(), ed.tabSize())
+			scale := p.Scale()
+			if ed.needsLayout(r.W, r.H, scale) {
+				ed.layout(r.W, r.H, scale)
+			}
+			d.oldView.setStyle(ed.view.font, ed.o.lineHeight, scale, ed.tabSize())
 			d.oldView.setWrap(ed.view.wrap, ed.view.wrapWidth)
-			d.prepare()
-			ed.layout(r.W, r.H, p.Scale())
+			if d.prepare() {
+				ed.layout(r.W, r.H, scale)
+			}
+			if !d.FitContent {
+				ed.restoreScroll()
+				ed.doReveal()
+				if ed.advanceWheel(p.Now()) && !d.hasScrollOverlays() {
+					p.AnimationFrame()
+				}
+			}
 			d.rebuildIfMoved()
 		})
 		root.Children(func() {
@@ -451,19 +484,67 @@ func DiffView(c *ui.Context, d *DiffState) ui.Element {
 	}
 	// Side by side: two editors sharing their scroll.
 	d.scroll.eds = []*editor{&d.eds[0], &d.eds[1]}
+	sideOpts := [2]options{opts(true), opts(false)}
+	for i := range sideOpts {
+		sideOpts[i].decor = &d.sides[i]
+		sideOpts[i].sharedScroll = &d.scroll
+		if d.FitContent {
+			sideOpts[i].sharedScroll = nil
+		}
+		sideOpts[i].noScrollbar = i == 0
+		if d.Indicators == DiffClassic {
+			sideOpts[i].signs = true
+		}
+	}
+	// Sync layout, blocks, reveal, and shared smooth scroll before building
+	// separators, annotations, and hunk actions so they stay locked to live
+	// scrollY without a 1-frame Invalidate lag.
+	for i, b := range []*Buffer{d.Old, d.New} {
+		d.eds[i].init(b, sideOpts[i], t)
+		d.eds[i].sync()
+	}
+	if !d.FitContent && d.eds[0].r.W > 0 && d.eds[1].r.W > 0 {
+		scale := max(1, d.eds[1].view.scale)
+		for i := range d.eds {
+			if d.eds[i].needsLayout(d.eds[i].r.W, d.eds[i].r.H, scale) {
+				d.eds[i].layout(d.eds[i].r.W, d.eds[i].r.H, scale)
+			}
+		}
+		if d.prepare() {
+			for i := range d.eds {
+				d.eds[i].layout(d.eds[i].r.W, d.eds[i].r.H, scale)
+			}
+		}
+		d.scroll.clamp()
+		if ed := &d.eds[1]; ed.reveal != revealNone {
+			ed.doReveal()
+			d.scroll.set(ed.scrollY)
+		}
+		if ed0 := &d.eds[0]; ed0.reveal != revealNone {
+			ed0.doReveal()
+			d.scroll.set(ed0.scrollY)
+		}
+		if d.scroll.advance(c.Now()) && d.hasScrollOverlays() {
+			c.AnimationFrame()
+		}
+	}
 	// The old text on the left, as code reads left to right.
 	row := ui.Row(c).Direction(ui.LeftToRight).Clip()
 	row.Draw(func(p *ui.Painter, r ui.Rect) {
 		w := (r.W - 1) / 2
+		scale := p.Scale()
 		for i := range d.eds {
-			d.eds[i].layout(w, r.H, p.Scale())
+			if d.eds[i].needsLayout(w, r.H, scale) {
+				d.eds[i].layout(w, r.H, scale)
+			}
 		}
-		d.prepare()
-		for i := range d.eds {
-			d.eds[i].layout(w, r.H, p.Scale())
+		if d.prepare() {
+			for i := range d.eds {
+				d.eds[i].layout(w, r.H, scale)
+			}
 		}
 		if !d.FitContent {
-			d.scroll.set(d.scroll.y)
+			d.scroll.clamp()
 			// The new side reveals its carets for both.
 			ed := &d.eds[1]
 			if ed.reveal != revealNone {
@@ -474,25 +555,18 @@ func DiffView(c *ui.Context, d *DiffState) ui.Element {
 				ed0.doReveal()
 				d.scroll.set(ed0.scrollY)
 			}
+			if d.scroll.advance(p.Now()) && !d.hasScrollOverlays() {
+				p.AnimationFrame()
+			}
 		}
 		d.rebuildIfMoved()
 	})
 	row.Children(func() {
 		for i, b := range []*Buffer{d.Old, d.New} {
-			o := opts(i == 0)
-			o.decor = &d.sides[i]
-			o.sharedScroll = &d.scroll
-			if d.FitContent {
-				o.sharedScroll = nil
-			}
-			o.noScrollbar = i == 0
-			if d.Indicators == DiffClassic {
-				o.signs = true
-			}
-			ed := d.eds[i].build(c, b, o)
+			ed := d.eds[i].build(c, b, sideOpts[i])
 			ed.Grow(1).Basis(0).FillHeight()
 			if i == 0 {
-				ui.Box(c).Width(1).FillHeight().Background(ct.Background.Mix(t.Border, 0.6))
+				ui.Box(c).Width(1).FillHeight().Background(ct.Background.Mix(t.Border, 0.28))
 			}
 			if d.eds[i].focused {
 				d.oldActive = i == 0
@@ -651,12 +725,37 @@ func (d *DiffState) geom() diffGeom {
 	return diffGeom{d.blocksV, a.heights.wraps.version, b.view.heights.wraps.version, b.view.heights.total(), b.scrollY}
 }
 
+// hasScrollOverlays reports whether the diff view has child elements whose
+// vertical positions follow scrollY (separators, headers, annotations, hunk
+// actions, gutter button, or editor popups).
+func (d *DiffState) hasScrollOverlays() bool {
+	if d.HunkActions || d.OnGutterButton != nil || len(d.Annotations) > 0 || d.partial != nil {
+		return true
+	}
+	for _, g := range d.gapList {
+		if g.hidden > 0 {
+			return true
+		}
+	}
+	for i := range d.eds {
+		if d.eds[i].complete.open() || d.eds[i].hover.shown {
+			return true
+		}
+	}
+	return false
+}
+
 // rebuildIfMoved asks for the view to be built again when laying it out
 // for painting moved what its elements were built for, as expanding
 // lines from a separator's button does: else the separator stays until
 // something else builds the view, as the pointer moving.
 func (d *DiffState) rebuildIfMoved() {
-	if d.geom() != d.built {
+	g := d.geom()
+	b := d.built
+	if !d.hasScrollOverlays() {
+		g.scroll, b.scroll = 0, 0
+	}
+	if g != b {
 		d.eds[1].services.Invalidate()
 	}
 }

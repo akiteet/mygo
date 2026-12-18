@@ -73,27 +73,152 @@ type options struct {
 	signs bool
 }
 
+const (
+	// wheelSpringOmega is the angular frequency of a 150ms critically-damped
+	// spring (matching ui/wheel.go), preserving velocity across rapid notches.
+	wheelSpringOmega = 2 * math.Pi / 0.15
+	wheelSpringEps   = 0.1
+)
+
+// wheelAxis is one axis of a velocity-preserving critically-damped spring
+// wheel glide, tracking incremental deltas applied since the last frame.
+type wheelAxis struct {
+	value, velocity, target, done float64
+	at                            time.Time
+	moving                        bool
+}
+
+func (a *wheelAxis) reset() { *a = wheelAxis{} }
+
+func (a *wheelAxis) ahead() float64 {
+	if !a.moving {
+		return 0
+	}
+	return a.target - a.done
+}
+
+func (a *wheelAxis) retarget(now time.Time, delta float64) {
+	if !a.moving {
+		a.value, a.velocity, a.target, a.done, a.at, a.moving = 0, 0, delta, 0, now, true
+		return
+	}
+	a.step(now)
+	a.target += delta
+	a.moving = true
+}
+
+func (a *wheelAxis) step(now time.Time) {
+	if !a.moving {
+		a.velocity = 0
+		return
+	}
+	dt := now.Sub(a.at).Seconds()
+	if dt <= 0 {
+		a.at = now
+		return
+	}
+	a.at = now
+	x := a.value - a.target
+	v := a.velocity
+	const w = wheelSpringOmega
+	b := v + w*x
+	decay := math.Exp(-w * dt)
+	x = (x + b*dt) * decay
+	v = (v - w*b*dt) * decay
+	a.value = a.target + x
+	a.velocity = v
+	if math.Abs(x) <= wheelSpringEps && math.Abs(v) <= wheelSpringEps*w {
+		a.value, a.velocity, a.moving = a.target, 0, false
+	}
+}
+
+func (a *wheelAxis) advance(now time.Time) (delta float64, moving bool) {
+	if !a.moving {
+		return 0, false
+	}
+	a.step(now)
+	delta = a.value - a.done
+	a.done = a.value
+	return delta, a.moving
+}
+
+type wheelGlide struct {
+	x, y wheelAxis
+}
+
+func (g *wheelGlide) moving() bool { return g.x.moving || g.y.moving }
+func (g *wheelGlide) reset()       { g.x.reset(); g.y.reset() }
+
 // sharedScroll is the vertical scroll several editors share.
 type sharedScroll struct {
-	y   float64
-	eds []*editor
+	y     float64
+	eds   []*editor
+	wheel wheelGlide
+}
+
+func (s *sharedScroll) maxY() float64 {
+	m := 0.0
+	for _, ed := range s.eds {
+		m = max(m, ed.scrollMax())
+	}
+	return m
 }
 
 func (s *sharedScroll) setX(x float32) {
+	s.wheel.x.reset()
+	s.setXKeepWheel(x)
+}
+
+func (s *sharedScroll) setXKeepWheel(x float32) {
 	for _, ed := range s.eds {
 		ed.scrollX = max(0, min(x, ed.maxScrollX()))
 	}
 }
 
 func (s *sharedScroll) set(y float64) {
-	m := 0.0
-	for _, ed := range s.eds {
-		m = max(m, ed.scrollMax())
-	}
-	s.y = max(0, min(y, m))
+	s.wheel.y.reset()
+	s.setKeepWheel(y)
+}
+
+func (s *sharedScroll) setKeepWheel(y float64) {
+	s.y = max(0, min(y, s.maxY()))
 	for _, ed := range s.eds {
 		ed.scrollY = s.y
 	}
+}
+
+func (s *sharedScroll) clamp() {
+	s.setKeepWheel(s.y)
+}
+
+func (s *sharedScroll) advance(now time.Time) bool {
+	if !s.wheel.moving() {
+		return false
+	}
+	if dy, _ := s.wheel.y.advance(now); dy != 0 {
+		before := s.y
+		s.setKeepWheel(s.y + dy)
+		if s.y == before {
+			s.wheel.y.reset()
+		}
+	}
+	if dx, _ := s.wheel.x.advance(now); dx != 0 {
+		moved := false
+		for _, ed := range s.eds {
+			if ed.view.wrap {
+				continue
+			}
+			before := ed.scrollX
+			ed.scrollX = max(0, min(ed.scrollX+float32(dx), ed.maxScrollX()))
+			if ed.scrollX != before {
+				moved = true
+			}
+		}
+		if !moved {
+			s.wheel.x.reset()
+		}
+	}
+	return s.wheel.moving()
 }
 
 // decor shows a diff in an editor: the colors of lines and their
@@ -108,8 +233,7 @@ type decor interface {
 
 type lineLook struct {
 	bg, gutter, number ui.Color
-	bar                ui.Color
-	stripes            bool   // the bar is striped, as deletions' are
+	bar, wordBg        ui.Color
 	sign               string // "+" or "-" in classic indicators
 }
 
@@ -144,9 +268,14 @@ type editor struct {
 	markedActive     bool
 	autoclosed       []autoclose
 
-	scrollY    float64
-	scrollX    float32
-	anchorLine int
+	scrollY      float64
+	scrollX      float32
+	wheelGlide   wheelGlide
+	reduceMotion bool
+	diffKey      diffColorKey
+	diffCache    diffColors
+	layoutKey    editorLayoutKey
+	anchorLine   int
 	anchorOff  float64
 	reveal     reveal
 	r          ui.Rect // the element's box of the last frame, in the window
@@ -374,6 +503,83 @@ func (ed *editor) resetForBuffer() {
 	ed.gesture.active = false
 	ed.brackets = bracketCache{}
 	ed.scrollY, ed.scrollX, ed.anchorLine, ed.anchorOff = 0, 0, 0, 0
+	ed.wheelGlide.reset()
+	ed.layoutKey = editorLayoutKey{}
+}
+
+// diffColors returns the cached diff tints for the editor's current theme.
+func (ed *editor) diffColors() diffColors {
+	ct := ed.theme
+	bg := ct.Background
+	dark := isDark(bg)
+	key := diffColorKey{bg: bg, added: ct.Added, deleted: ct.Deleted, modified: ct.Modified, dark: dark, valid: true}
+	if ed.diffKey != key {
+		ed.diffKey = key
+		ed.diffCache = ct.diff(dark)
+	}
+	return ed.diffCache
+}
+
+func (ed *editor) wheelState() *wheelGlide {
+	if s := ed.o.sharedScroll; s != nil {
+		return &s.wheel
+	}
+	return &ed.wheelGlide
+}
+
+func (ed *editor) cancelWheel() {
+	ed.wheelState().reset()
+}
+
+func (ed *editor) maxScrollSharedY() float64 {
+	if s := ed.o.sharedScroll; s != nil {
+		return s.maxY()
+	}
+	return ed.scrollMax()
+}
+
+func (ed *editor) maxScrollSharedX() float32 {
+	if s := ed.o.sharedScroll; s != nil {
+		m := float32(0)
+		for _, e := range s.eds {
+			m = max(m, e.maxScrollX())
+		}
+		return m
+	}
+	return ed.maxScrollX()
+}
+
+func (ed *editor) advanceWheel(now time.Time) bool {
+	if s := ed.o.sharedScroll; s != nil {
+		return s.advance(now)
+	}
+	if !ed.wheelGlide.moving() {
+		return false
+	}
+	moved := false
+	if dy, _ := ed.wheelGlide.y.advance(now); dy != 0 && !ed.o.fitContent {
+		before := ed.scrollY
+		ed.setScrollKeepWheel(ed.scrollY + dy)
+		if ed.scrollY == before {
+			ed.wheelGlide.y.reset()
+		} else {
+			moved = true
+		}
+	}
+	if dx, _ := ed.wheelGlide.x.advance(now); dx != 0 && !ed.view.wrap {
+		before := ed.scrollX
+		ed.scrollX = max(0, min(ed.scrollX+float32(dx), ed.maxScrollX()))
+		if ed.scrollX == before {
+			ed.wheelGlide.x.reset()
+		} else {
+			moved = true
+		}
+	}
+	if moved && ed.gesture.active {
+		cx, cy := ed.toContent(ed.pointer.X, ed.pointer.Y)
+		ed.extendGesture(ed.offsetAt(cx, cy))
+	}
+	return ed.wheelGlide.moving()
 }
 
 // setSels sets the selections, noting the old ones for Undo Selection.
@@ -531,8 +737,14 @@ func (ed *editor) scrollMax() float64 {
 	return max(0, total-float64(ed.viewH))
 }
 
-// setScroll scrolls to y, keeping the place by its line.
+// setScroll scrolls to y, keeping the place by its line, and stops any
+// active vertical wheel glide.
 func (ed *editor) setScroll(y float64) {
+	ed.wheelGlide.y.reset()
+	ed.setScrollKeepWheel(y)
+}
+
+func (ed *editor) setScrollKeepWheel(y float64) {
 	y = max(0, min(y, ed.scrollMax()))
 	ed.scrollY = y
 	ed.anchorLine = ed.view.heights.lineAt(y)

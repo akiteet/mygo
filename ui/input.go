@@ -574,15 +574,19 @@ func (d *scrollDrag) bars(width float32) scrollGeometry {
 // whether it moved. dx moves the content's view to the right, which,
 // right to left, is back toward its start.
 func scrollBy(s *state, dx, dy float32) bool {
+	return scrollBy64(s, float64(dx), float64(dy))
+}
+
+func scrollBy64(s *state, dx, dy float64) bool {
 	if s.rtl {
 		dx = -dx
 	}
 	x, y := s.scrollX, s.scrollY
 	if dy != 0 && s.flags&flagScrollY != 0 {
-		y = max(0, min(y+float64(dy), s.contentH-float64(s.h)))
+		y = max(0, min(y+dy, s.contentH-float64(s.h)))
 	}
 	if dx != 0 && s.flags&flagScrollX != 0 {
-		x = max(0, min(x+float64(dx), s.contentW-float64(s.w)))
+		x = max(0, min(x+dx, s.contentW-float64(s.w)))
 	}
 	if x == s.scrollX && y == s.scrollY {
 		return false

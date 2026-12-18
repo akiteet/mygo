@@ -29,6 +29,7 @@ func View(c *ui.Context, st *State) ui.Element {
 // build builds the element of an editor for a frame.
 func (ed *editor) build(c *ui.Context, buf *Buffer, o options) ui.Element {
 	ed.texts = l10n.In(c.Locale())
+	ed.reduceMotion = c.Preferences().ReduceMotion
 	ed.init(buf, o, c.Theme())
 	ed.services = c.Services()
 	buf.watch(ed.services)
@@ -91,10 +92,15 @@ func (ed *editor) build(c *ui.Context, buf *Buffer, o options) ui.Element {
 		ed.scrollY = 0
 	} else if ed.r.W > 0 {
 		// Scroll to what moved before building what depends on it.
-		ed.layout(ed.r.W, ed.r.H, max(1, ed.view.scale))
+		if ed.needsLayout(ed.r.W, ed.r.H, max(1, ed.view.scale)) {
+			ed.layout(ed.r.W, ed.r.H, max(1, ed.view.scale))
+		}
 		if ed.o.sharedScroll == nil {
 			ed.restoreScroll()
 			ed.doReveal()
+			if ed.advanceWheel(c.Now()) && (ed.complete.open() || ed.hover.shown) {
+				c.AnimationFrame()
+			}
 		}
 	}
 	// Hovering: ask what the text under the resting pointer is. The

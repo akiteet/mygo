@@ -637,8 +637,12 @@ type state struct {
 	// scrollX and scrollY are float64, as the content a List scrolls
 	// may be taller than float32 counts to a fraction of a DIP.
 	scrollX, scrollY float64
-	contentW         float64
-	contentH         float64
+	// placedLeft and placedY are the scroll offsets applied to children
+	// in place() / repaintFrame, used to compute drift-free visual shifts.
+	placedLeft, placedY float64
+	shiftSeq            uint64
+	contentW            float64
+	contentH            float64
 	// barInset is the element's ScrollbarInsets, and barWidth the width
 	// of its scroll bars, its theme's ScrollbarWidth.
 	barInset [4]float32

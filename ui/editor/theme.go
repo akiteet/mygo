@@ -199,6 +199,13 @@ func mixLab(a, b ui.Color, t float32) ui.Color {
 	return ui.Color{R: enc(r), G: enc(g), B: enc(bb), A: uint8(float32(a.A)*(1-t) + float32(b.A)*t + 0.5)}
 }
 
+// diffColorKey identifies the theme inputs that diffColors are derived from.
+type diffColorKey struct {
+	bg, added, deleted, modified ui.Color
+	dark                         bool
+	valid                        bool
+}
+
 // diffColors are the tints of changes over a background.
 type diffColors struct {
 	addedLine, deletedLine     ui.Color // the background of changed lines
@@ -208,9 +215,9 @@ type diffColors struct {
 }
 
 func (ct *Theme) diff(dark bool) diffColors {
-	line, gutter, word := float32(0.12), float32(0.09), float32(0.15)
+	line, gutter, word := float32(0.08), float32(0.06), float32(0.16)
 	if dark {
-		line, gutter, word = 0.2, 0.15, 0.2
+		line, gutter, word = 0.115, 0.09, 0.20
 	}
 	bg := ct.Background
 	if bg.A == 0 {

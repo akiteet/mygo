@@ -436,8 +436,15 @@ type engine struct {
 	tips       tooltips
 	scrollDrag scrollDrag
 	// wheeling are the elements of the scroll containers that the notches
-	// of a mouse wheel scroll smoothly (glideWheels).
-	wheeling []uint64
+	// of a mouse wheel scroll smoothly (glideWheels). scrollers maps
+	// committed scroll container IDs to their nodes, and followers marks
+	// containers followed sideways via ScrollWith.
+	wheeling       []uint64
+	scrollers      map[uint64]*node
+	followers      map[uint64]bool
+	shiftSeq       uint64
+	wheelRepainted bool
+	wheelRehover   bool
 	// lastPress is the element of the press (id) and of the one before
 	// (prev), and how many of the backend's count of clicks were before
 	// the first on it.
@@ -697,6 +704,7 @@ func (rt *engine) runFrame() {
 		h.announced = append(h.announced, rt.announcements...)
 	}
 	rt.announcements = rt.announcements[:0]
+	rt.scheduleWheels()
 	rt.next()
 	if len(rt.retried) > 0 || len(rt.keys) > 0 {
 		// The keys retried, and those waiting for an element that took
@@ -849,8 +857,9 @@ func (rt *engine) surfaceFrame() {
 	}
 	if w, h, scale := rt.size(); rt.redraw && !rt.inFrame && rt.c.root != nil &&
 		rt.painted == [3]float32{w, h, scale} && rt.text.Generation() == rt.gen {
-		rt.repaintFrame(w, h, scale)
-		return
+		if rt.repaintFrame(w, h, scale) {
+			return
+		}
 	}
 	rt.runFrame()
 }
@@ -878,19 +887,30 @@ func (rt *engine) holdFrame() bool {
 }
 
 // repaintFrame paints the elements of the last frame again, at the time of
-// this one, for drawings that move with it (Painter.AnimationFrame) while
-// nothing else changed: the view is neither built nor laid out, so what
-// moves costs only its painting. Its timers stay as the last frame built
-// armed them.
-func (rt *engine) repaintFrame(w, h, scale float32) {
+// this one, for drawings that move with it (Painter.AnimationFrame), color
+// transitions, poses, and safe wheel glides while nothing else changed: the
+// view is neither built nor laid out, so what moves costs only its painting.
+// Its timers stay as the last frame built armed them. It returns false
+// without painting if an active wheel glide needs a full runFrame instead.
+func (rt *engine) repaintFrame(w, h, scale float32) bool {
+	now := rt.frameTime()
+	if len(rt.wheeling) > 0 && !rt.glideWheelsRepaint(now) {
+		rt.frameAt = now
+		return false
+	}
 	rt.inFrame = true
 	defer rt.endFrame()
 	rt.stats.begin(rt)
 	start := time.Now()
-	rt.c.now = rt.frameTime()
+	rt.c.now = now
 	rt.text.BeginFrame()
+	rt.animating = false
 	rt.repainting, rt.repaintAt = false, time.Time{}
 	rt.repaintRate, rt.repaintFull, rt.untracked = 0, false, false
+	if rt.wheelRepainted {
+		rt.wheelRepainted = false
+		rt.untracked = true
+	}
 	root := rt.c.root
 	rt.repose()
 	if !rt.repaintParts() {
@@ -905,8 +925,14 @@ func (rt *engine) repaintFrame(w, h, scale float32) {
 	rt.host.present(&rt.scene)
 	rt.stats.lap(phasePresent)
 	rt.text.EndFrame()
+	rt.scheduleWheels()
+	if rt.wheelRehover {
+		rt.wheelRehover = false
+		rt.rehoverRepaint()
+	}
 	rt.next()
 	rt.stats.end(rt)
+	return true
 }
 
 // endPass forgets the input the pass handled.
@@ -1082,6 +1108,10 @@ func (rt *engine) close() {
 	rt.public.rt = nil
 	clear(rt.actions)
 	rt.actions = nil
+	clear(rt.scrollers)
+	rt.scrollers = nil
+	clear(rt.followers)
+	rt.followers = nil
 	rt.textInputClosed = true
 	if rt.drag != nil && rt.drag.native {
 		rt.host.cancelDataDrag()
@@ -1111,6 +1141,8 @@ func (rt *engine) commit(root *node, w, h float32) {
 	rt.hits = rt.hits[:0]
 	clear(rt.posed)
 	rt.posed = rt.posed[:0]
+	clear(rt.scrollers)
+	clear(rt.followers)
 	clear(rt.webPlaces)
 	rt.webPlaces = rt.webPlaces[:0]
 	rt.maxButton = Rect{}
@@ -1199,6 +1231,16 @@ func (rt *engine) commitElement(e *node, clip Rect, hidden bool) {
 		s.contentW, s.contentH = e.contentW, e.contentH
 		s.barInset = e.barInset
 		s.barWidth = e.theme().scrollbarWidth()
+		if rt.scrollers == nil {
+			rt.scrollers = map[uint64]*node{}
+		}
+		rt.scrollers[e.id] = e
+	}
+	if e.followX != nil {
+		if rt.followers == nil {
+			rt.followers = map[uint64]bool{}
+		}
+		rt.followers[e.followX.id] = true
 	}
 	s.hideScrollbars = e.hideScrollbars
 	// What is invisible keeps its box but takes neither the pointer nor

@@ -1,53 +1,144 @@
 package editor
 
 import (
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
 
-// A deletion bar's stripes keep to the content: those of lines whose
-// height isn't a multiple of 4 continue one another's, a stripe across
-// a join split between the two, and scrolling moves them with the lines.
-func TestBarStripes(t *testing.T) {
-	// spans returns the stripes, as [top, bottom) in the content, of
-	// lines of heights hs from top, at screenY on the screen.
-	spans := func(top float64, screenY float32, hs ...float32) [][2]float32 {
-		var out [][2]float32
-		y := screenY
-		for _, h := range hs {
-			barStripes(ui.Rect{X: 0, Y: y, W: 4, H: h}, top+float64(y-screenY), func(r ui.Rect) {
-				a, b := r.Y-screenY+float32(top), r.Y+r.H-screenY+float32(top)
-				if n := len(out); n > 0 && out[n-1][1] == a {
-					out[n-1][1] = b // a stripe split at a join
-					return
-				}
-				out = append(out, [2]float32{a, b})
-			})
-			y += h
-		}
-		return out
+// DiffBars draws clean, solid 3px bars for both additions and deletions (no
+// alternating zebra teeth), and diffColors are cached per theme palette.
+func TestDiffBarsSolidAndCachedColors(t *testing.T) {
+	d := &DiffState{
+		Old:             NewBuffer("a\nb\nc\n"),
+		New:             NewBuffer("a\nX\nc\n"),
+		Layout:          DiffSplit,
+		ExpandUnchanged: true,
+		Indicators:      DiffBars,
 	}
-	check := func(name string, got [][2]float32, from, to float32) {
-		t.Helper()
-		var want [][2]float32
-		for y := float32(0); y < to; y += 4 {
-			if a, b := max(y, from), min(y+2, to); b > a {
-				want = append(want, [2]float32{a, b})
-			}
-		}
-		if len(got) != len(want) {
-			t.Fatalf("%s: stripes %v, want %v", name, got, want)
-		}
-		for i := range got {
-			if got[i] != want[i] {
-				t.Fatalf("%s: stripes %v, want %v", name, got, want)
-			}
+	tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 600, 300)
+	tt.Frame()
+	ed0 := &d.eds[0]
+	lh := ed0.view.lineHeight
+	// Sample every pixel vertically down the 3px deletion bar on line 1 (deleted "b").
+	img := tt.Image()
+	dc := ed0.diffColors()
+	y0 := int(ed0.r.Y+lh) + 1
+	y1 := int(ed0.r.Y+2*lh) - 1
+	for y := y0; y < y1; y++ {
+		c := img.RGBAAt(int(ed0.r.X)+1, y)
+		if c.R != dc.deleted.R || c.G != dc.deleted.G || c.B != dc.deleted.B {
+			t.Fatalf("deletion bar at y=%d is %v, want solid %v", y, c, dc.deleted)
 		}
 	}
-	check("18", spans(0, 10, 18, 18, 18), 0, 54)
-	check("19.5", spans(0, 10, 19.5, 19.5, 19.5), 0, 58.5)
-	// Lines from 37 in the content, scrolled by 11.25 and by 12.
-	check("scrolled", spans(37, 25.75, 19.5, 19.5), 37, 76)
-	check("scrolled more", spans(37, 25, 19.5, 19.5), 37, 76)
+	// Verify diffColors cache hit and invalidation on theme change.
+	if !ed0.diffKey.valid {
+		t.Fatal("diffColors cache not populated")
+	}
+	orig := ed0.diffCache
+	if got := ed0.diffColors(); got != orig {
+		t.Fatalf("cached diffColors mismatch: %+v vs %+v", got, orig)
+	}
+	ed0.theme.Deleted = ui.RGB(200, 50, 50)
+	if got := ed0.diffColors(); got.deleted != ed0.theme.Deleted {
+		t.Fatalf("diffColors cache did not invalidate on theme change: %+v", got)
+	}
+}
+
+// Mouse wheel notches in an editor glide smoothly via a velocity-preserving
+// spring, while precise trackpad scrolling and ReduceMotion stay immediate.
+func TestEditorSmoothWheelScroll(t *testing.T) {
+	var sb strings.Builder
+	for i := range 200 {
+		sb.WriteString("line " + strconv.Itoa(i) + "\n")
+	}
+	st := &State{Buffer: NewBuffer(sb.String())}
+	tt := ui.NewTester(func(c *ui.Context) { View(c, st).Fill() }, 600, 300)
+	tt.Frame()
+	// Mouse wheel notch glides smoothly instead of jumping instantaneously.
+	tt.Wheel(300, 150, 0, 100)
+	if st.ScrollY() != 0 {
+		t.Fatalf("wheel notch jumped immediately to %v", st.ScrollY())
+	}
+	tt.Advance(50 * time.Millisecond)
+	mid := st.ScrollY()
+	if mid <= 0 || mid >= 100 {
+		t.Fatalf("expected partial smooth scroll at 50ms, got %v", mid)
+	}
+	// Second notch adds smoothly without losing momentum.
+	tt.Wheel(300, 150, 0, 100)
+	tt.Advance(time.Second)
+	if y := st.ScrollY(); y < 199.5 || y > 200.5 {
+		t.Fatalf("after two notches settled at %v, want 200", y)
+	}
+	// Precise trackpad scroll is direct and immediate.
+	tt.Scroll(300, 150, 0, 40)
+	if y := st.ScrollY(); y < 239.5 || y > 240.5 {
+		t.Fatalf("precise scroll moved to %v, want 240", y)
+	}
+	// ReduceMotion disables smooth glide.
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
+	tt.Frame()
+	tt.Wheel(300, 150, 0, 50)
+	if y := st.ScrollY(); y < 289.5 || y > 290.5 {
+		t.Fatalf("ReduceMotion wheel moved to %v, want 290", y)
+	}
+}
+
+// Split DiffView smoothly scrolls both sides in lockstep and keeps separators
+// aligned with live scrollY on the exact same frame (no 1-frame lag).
+func TestDiffViewSmoothScrollAndLiveSeparators(t *testing.T) {
+	var oldS, newS strings.Builder
+	for i := range 200 {
+		line := "line " + strconv.Itoa(i)
+		oldS.WriteString(line + "\n")
+		if i == 10 || i == 100 || i == 180 {
+			newS.WriteString("changed " + strconv.Itoa(i) + "\n")
+		} else {
+			newS.WriteString(line + "\n")
+		}
+	}
+	d := &DiffState{Old: NewBuffer(oldS.String()), New: NewBuffer(newS.String()), Layout: DiffSplit}
+	tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 800, 300)
+	tt.Frame()
+	tt.Frame()
+	// Find the separator text before scrolling.
+	var sepLabel string
+	for _, s := range tt.Texts() {
+		if strings.Contains(s, "unmodified lines") {
+			sepLabel = s
+			break
+		}
+	}
+	if sepLabel == "" {
+		t.Fatalf("no separator found in %v", tt.Texts())
+	}
+	r0, ok := tt.Find(sepLabel)
+	if !ok {
+		t.Fatalf("separator %q not found", sepLabel)
+	}
+	// Wheel down smoothly: both editors move in lockstep and separator moves
+	// by the exact live scrollY delta with zero 1-frame lag.
+	tt.Wheel(600, 150, 0, 120)
+	tt.Advance(50 * time.Millisecond)
+	y0, y1 := d.eds[0].scrollY, d.eds[1].scrollY
+	if y0 <= 0 || y0 >= 120 || y0 != y1 {
+		t.Fatalf("split diff smooth scroll mid-glide: old=%v new=%v", y0, y1)
+	}
+	if d.built.scroll != y1 {
+		t.Fatalf("separator built for stale scroll %v, live scroll is %v", d.built.scroll, y1)
+	}
+	if r1, ok := tt.Find(sepLabel); ok {
+		gotDelta := float64(r0.Y - r1.Y)
+		if diff := gotDelta - y1; diff < -1.0 || diff > 1.0 {
+			t.Errorf("separator lagged behind live scroll: moved %v, scrollY=%v", gotDelta, y1)
+		}
+	}
+	tt.Advance(time.Second)
+	if d.eds[0].scrollY < 119.5 || d.eds[1].scrollY != d.eds[0].scrollY {
+		t.Fatalf("split diff settled at old=%v new=%v, want ~120", d.eds[0].scrollY, d.eds[1].scrollY)
+	}
 }
