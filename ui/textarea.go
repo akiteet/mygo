@@ -396,6 +396,11 @@ func (a *area) paint(e *node, p *Painter, ox, oy float32) {
 		start, end := b.start(i), b.end(i)
 		_, sp := ed.rangeSpans(start, end)
 		p.textBackgrounds(l, ox, y, ts, sp)
+		if e.objectFn != nil && !ed.password {
+			paintObjects(p, l, ox, y, func(p *Painter, at int, r Rect) {
+				e.objectFn(p, a.global(ed, i, at), r)
+			})
+		}
 		if focused {
 			for _, selected := range ed.selectedRanges() {
 				sa, sz := selected.Start, selected.End

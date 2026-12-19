@@ -376,10 +376,13 @@ func (e *node) Unselectable() *node {
 // color, when its alpha is not zero, their background and rounded pill
 // radius, and their font size, weight, letter spacing, and baseline shift
 // when set, as a message field shows mentions or compact /skill tokens in
-// what is typed. When Atomic is true, the range also behaves as an
-// indivisible inline token: the caret snaps past its interior on
-// navigation and clicks, selection extends over the full range, and edits
-// overlapping it remove or replace it whole.
+// what is typed. When ObjectWidth is positive, each rune in the range
+// (typically U+FFFC) is laid out as an inline object box of that size
+// (ObjectHeight above the baseline and ObjectDescent below) that lines
+// break around and Element.DrawObjects paints. When Atomic is true, the
+// range also behaves as an indivisible inline token: the caret snaps past
+// its interior on navigation and clicks, selection extends over the full
+// range, and edits overlapping it remove or replace it whole.
 type TextRange struct {
 	Start, End    int
 	Color         Color
@@ -389,15 +392,18 @@ type TextRange struct {
 	Weight        int
 	LetterSpacing float32
 	BaselineShift float32
+	ObjectWidth   float32
+	ObjectHeight  float32
+	ObjectDescent float32
 	Atomic        bool
 }
 
 func (r TextRange) hasStyle() bool {
-	return r.Color.A > 0 || r.Background.A > 0 || r.Radius > 0 || r.Size > 0 || r.Weight != 0 || r.LetterSpacing != 0 || r.BaselineShift != 0
+	return r.Color.A > 0 || r.Background.A > 0 || r.Radius > 0 || r.Size > 0 || r.Weight != 0 || r.LetterSpacing != 0 || r.BaselineShift != 0 || r.ObjectWidth > 0
 }
 
 func (r TextRange) affectsLayout() bool {
-	return r.Weight > 0 || r.Size > 0 || r.LetterSpacing != 0 || r.BaselineShift != 0
+	return r.Weight > 0 || r.Size > 0 || r.LetterSpacing != 0 || r.BaselineShift != 0 || r.ObjectWidth > 0
 }
 
 func (r TextRange) sameStyle(other TextRange) bool {
@@ -407,7 +413,10 @@ func (r TextRange) sameStyle(other TextRange) bool {
 		r.Size == other.Size &&
 		r.Weight == other.Weight &&
 		r.LetterSpacing == other.LetterSpacing &&
-		r.BaselineShift == other.BaselineShift
+		r.BaselineShift == other.BaselineShift &&
+		r.ObjectWidth == other.ObjectWidth &&
+		r.ObjectHeight == other.ObjectHeight &&
+		r.ObjectDescent == other.ObjectDescent
 }
 
 // TextRanges styles runs of a text input's text, in the frames that call
@@ -447,6 +456,7 @@ type rangeMerge struct {
 	weights        rangeHeap
 	spacings       rangeHeap
 	shifts         rangeHeap
+	objects        rangeHeap
 }
 
 // sortRanges splits the ranges into runs apart, sorted by start, where
@@ -468,7 +478,7 @@ func (ed *editor) sortRanges() {
 	slices.SortFunc(starts, func(a, b int) int { return given[a].Start - given[b].Start })
 	m.all, m.colors, m.backgrounds = m.all[:0], m.colors[:0], m.backgrounds[:0]
 	m.radii, m.sizes, m.weights = m.radii[:0], m.sizes[:0], m.weights[:0]
-	m.spacings, m.shifts = m.spacings[:0], m.shifts[:0]
+	m.spacings, m.shifts, m.objects = m.spacings[:0], m.shifts[:0], m.objects[:0]
 	out, next := ed.ranges[:0], 0
 	for k := 0; k+1 < len(points); k++ {
 		from, to := points[k], points[k+1]
@@ -496,6 +506,9 @@ func (ed *editor) sortRanges() {
 			if given[i].BaselineShift != 0 {
 				m.shifts.push(i)
 			}
+			if given[i].ObjectWidth > 0 {
+				m.objects.push(i)
+			}
 		}
 		if _, ok := m.all.top(given, from); !ok {
 			continue // between ranges
@@ -521,6 +534,11 @@ func (ed *editor) sortRanges() {
 		}
 		if i, ok := m.shifts.top(given, from); ok {
 			r.BaselineShift = given[i].BaselineShift
+		}
+		if i, ok := m.objects.top(given, from); ok {
+			r.ObjectWidth = given[i].ObjectWidth
+			r.ObjectHeight = given[i].ObjectHeight
+			r.ObjectDescent = given[i].ObjectDescent
 		}
 		if n := len(out); n > 0 && out[n-1].End == from && out[n-1].sameStyle(r) {
 			out[n-1].End = to // a run as one, as an attributed string's

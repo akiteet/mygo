@@ -185,6 +185,11 @@ func (e *node) paintInput(p *Painter) {
 		_, sp = ed.rangeSpans(0, ed.buf.n)
 	}
 	p.textBackgrounds(l, ox, oy, ts, sp)
+	if e.objectFn != nil && !ed.password {
+		paintObjects(p, l, ox, oy, func(p *Painter, at int, r Rect) {
+			e.objectFn(p, ed.textIndex(at), r)
+		})
+	}
 	if focused {
 		for _, selected := range ed.selectedRanges() {
 			for _, r := range l.SelectionVisual(ed.displayIndex(selected.Start), ed.displayIndex(selected.End), false) {
@@ -311,6 +316,9 @@ func (ed *editor) styleRanges(ranges []TextRange, start, end int, paint bool) (s
 			Weight:        r.Weight,
 			LetterSpacing: r.LetterSpacing,
 			BaselineShift: r.BaselineShift,
+			ObjectWidth:   r.ObjectWidth,
+			ObjectHeight:  r.ObjectHeight,
+			ObjectDescent: r.ObjectDescent,
 		})
 		if paint {
 			spans = append(spans, Span{
@@ -321,6 +329,9 @@ func (ed *editor) styleRanges(ranges []TextRange, start, end int, paint bool) (s
 				Weight:        r.Weight,
 				LetterSpacing: r.LetterSpacing,
 				BaselineShift: r.BaselineShift,
+				ObjectWidth:   r.ObjectWidth,
+				ObjectHeight:  r.ObjectHeight,
+				ObjectDescent: r.ObjectDescent,
 			})
 		}
 		at = to
