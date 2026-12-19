@@ -142,3 +142,58 @@ func TestDiffViewSmoothScrollAndLiveSeparators(t *testing.T) {
 		t.Fatalf("split diff settled at old=%v new=%v, want ~120", d.eds[0].scrollY, d.eds[1].scrollY)
 	}
 }
+
+// NoScrollbarMarks suppresses the vertical scrollbar's diff overview ticks
+// (e.g. the green added-line strip on the right edge) while keeping the
+// added-line background highlight intact.
+func TestDiffViewNoScrollbarMarks(t *testing.T) {
+	var sb strings.Builder
+	for i := range 80 {
+		sb.WriteString("added line " + strconv.Itoa(i) + "\n")
+	}
+	render := func(hide bool) (*DiffState, *ui.Tester) {
+		d := &DiffState{
+			Old:              NewBuffer(""),
+			New:              NewBuffer(sb.String()),
+			Layout:           DiffUnified,
+			Indicators:       DiffClassic,
+			NoScrollbarMarks: hide,
+		}
+		tt := ui.NewTester(func(c *ui.Context) { DiffView(c, d).Fill() }, 600, 300)
+		tt.Frame()
+		return d, tt
+	}
+
+	// Default behavior draws the ct.Added mark at the scrollbar's left edge.
+	dDef, ttDef := render(false)
+	imgDef := ttDef.Image()
+	edDef := &dDef.eds[1]
+	added := edDef.theme.Added
+	markX := int(edDef.r.X + edDef.r.W - scrollbarWidth + 1)
+	midY := int(edDef.r.Y + edDef.r.H/2)
+	defPx := imgDef.RGBAAt(markX, midY)
+	if defPx.R != added.R || defPx.G != added.G || defPx.B != added.B {
+		t.Fatalf("expected default scrollbar added mark %v at (%d,%d), got %v", added, markX, midY, defPx)
+	}
+
+	// With NoScrollbarMarks: true, zero ct.Added marks appear in the scrollbar
+	// strip while added-line background tint inside the content area remains.
+	dHide, ttHide := render(true)
+	imgHide := ttHide.Image()
+	edHide := &dHide.eds[1]
+	x0 := int(edHide.r.X + edHide.r.W - scrollbarWidth)
+	x1 := int(edHide.r.X + edHide.r.W)
+	for y := int(edHide.r.Y); y < int(edHide.r.Y+edHide.r.H); y++ {
+		for x := x0; x < x1; x++ {
+			px := imgHide.RGBAAt(x, y)
+			if px.R == added.R && px.G == added.G && px.B == added.B {
+				t.Fatalf("unexpected scrollbar added mark %v at (%d,%d) with NoScrollbarMarks=true", px, x, y)
+			}
+		}
+	}
+	bg := edHide.theme.Background
+	bgPx := imgHide.RGBAAt(int(edHide.r.X+edHide.gutterW+10), int(edHide.r.Y+edHide.view.lineHeight/2))
+	if bgPx.R == bg.R && bgPx.G == bg.G && bgPx.B == bg.B {
+		t.Fatalf("expected added-line background highlight preserved with NoScrollbarMarks=true, got plain background %v", bgPx)
+	}
+}

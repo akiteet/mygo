@@ -31,10 +31,12 @@ type DiffState struct {
 	ContextLines    int
 	ExpansionLines  int
 	ExpandUnchanged bool
-	// NoBackground leaves changed lines without their tint, and
-	// NoLineNumbers the gutter without numbers.
-	NoBackground  bool
-	NoLineNumbers bool
+	// NoBackground leaves changed lines without their tint,
+	// NoLineNumbers the gutter without numbers, and NoScrollbarMarks the
+	// vertical scroll bar without diff overview ticks.
+	NoBackground     bool
+	NoLineNumbers    bool
+	NoScrollbarMarks bool
 	// Wrap wraps long lines rather than scrolling them sideways.
 	Wrap bool
 	// FitContent makes the viewer as high as its lines, as a file of a

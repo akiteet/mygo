@@ -851,7 +851,11 @@ func (ed *editor) paintScrollbars(p *ui.Painter, r ui.Rect, f *frame) {
 		}
 		h := &v.heights
 		// Changes against the base, or of the diff, on the left.
-		if d, old := ed.diffModel(); d != nil {
+		hideDiffMarks := false
+		if dv, ok := ed.o.decor.(*diffSide); ok && dv.d != nil && dv.d.NoScrollbarMarks {
+			hideDiffMarks = true
+		}
+		if d, old := ed.diffModel(); d != nil && !hideDiffMarks {
 			for i, hk := range d.hunks {
 				if i > 2000 {
 					break
