@@ -56,6 +56,8 @@ func (ed *editor) setText(s string) {
 	clear(ed.redo)
 	ed.redo = ed.redo[:0]
 	ed.buf.set(s)
+	ed.ranges = ed.ranges[:0]
+	ed.apart = false
 	ed.visualSelection, ed.selected = false, nil
 	ed.caret = min(ed.caret, ed.buf.n)
 	ed.anchor = min(ed.anchor, ed.buf.n)

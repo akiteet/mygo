@@ -124,6 +124,9 @@ func (ed *editor) edit(a, z int, s string) {
 	if len(ed.atomics) > 0 {
 		ed.shiftAtomics(a, z, utf8.RuneCountInString(s))
 	}
+	if len(ed.ranges) > 0 {
+		ed.shiftRanges(a, z, utf8.RuneCountInString(s))
+	}
 	if ed.area != nil {
 		ed.area.edited(&ed.buf, first, old, after)
 	}
@@ -136,6 +139,8 @@ type editorOptions struct {
 	onPaste            func(text string) bool
 	onTextKey          func(k TextKey) bool
 	atomics            []text.Range
+	ranges             []TextRange
+	apart              bool
 }
 
 // rebuild starts a build of the input: what the build before set becomes
@@ -143,9 +148,12 @@ type editorOptions struct {
 // the defaults.
 func (ed *editor) rebuild() {
 	prevAtomics := ed.shown.atomics[:0]
-	ed.shown = editorOptions{ed.readOnly, ed.password, ed.onPaste, ed.onTextKey, ed.atomics}
+	prevRanges := ed.shown.ranges[:0]
+	ed.shown = editorOptions{ed.readOnly, ed.password, ed.onPaste, ed.onTextKey, ed.atomics, ed.ranges, ed.apart}
 	ed.readOnly, ed.password, ed.lines, ed.onPaste, ed.onTextKey = false, false, [2]int{}, nil, nil
 	ed.atomics = prevAtomics
+	ed.ranges = prevRanges
+	ed.apart = false
 	ed.placeholderColorSet = false
 	ed.caretWidth = 1
 }
@@ -155,12 +163,14 @@ func (ed *editor) rebuild() {
 // returns, before this build's ReadOnly or OnPaste, and follows what the
 // user saw.
 func (ed *editor) withShown(fn func()) {
-	now := editorOptions{ed.readOnly, ed.password, ed.onPaste, ed.onTextKey, ed.atomics}
+	now := editorOptions{ed.readOnly, ed.password, ed.onPaste, ed.onTextKey, ed.atomics, ed.ranges, ed.apart}
 	o := ed.shown
-	ed.readOnly, ed.password, ed.onPaste, ed.onTextKey, ed.atomics = o.readOnly, o.password, o.onPaste, o.onTextKey, o.atomics
+	ed.readOnly, ed.password, ed.onPaste, ed.onTextKey, ed.atomics, ed.ranges, ed.apart = o.readOnly, o.password, o.onPaste, o.onTextKey, o.atomics, o.ranges, o.apart
 	fn()
 	ed.shown.atomics = ed.atomics
-	ed.readOnly, ed.password, ed.onPaste, ed.onTextKey, ed.atomics = now.readOnly, now.password, now.onPaste, now.onTextKey, now.atomics
+	ed.shown.ranges = ed.ranges
+	ed.shown.apart = ed.apart
+	ed.readOnly, ed.password, ed.onPaste, ed.onTextKey, ed.atomics, ed.ranges, ed.apart = now.readOnly, now.password, now.onPaste, now.onTextKey, now.atomics, now.ranges, now.apart
 }
 
 // addAtomic records [start, end) as an atomic range, keeping ed.atomics sorted
@@ -190,6 +200,26 @@ func (ed *editor) addAtomic(start, end int) {
 		}
 	}
 	ed.atomics = out
+}
+
+// shiftRanges updates ed.ranges after replacing [a, z) with ins runes,
+// removing any range touched by the edit and shifting those after z.
+// If ed.apart was true, dropping overlapping ranges and adding a constant
+// delta keeps the remaining ranges sorted and non-overlapping.
+func (ed *editor) shiftRanges(a, z, ins int) {
+	delta := ins - (z - a)
+	out := ed.ranges[:0]
+	for _, r := range ed.ranges {
+		if r.End <= a {
+			out = append(out, r)
+		} else if r.Start >= z {
+			r.Start += delta
+			r.End += delta
+			out = append(out, r)
+		}
+		// Any range overlapping [a, z) or strictly containing a==z is dropped.
+	}
+	ed.ranges = out
 }
 
 // shiftAtomics updates ed.atomics after replacing [a, z) with ins runes,

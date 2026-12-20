@@ -41,6 +41,8 @@ func (ed *editor) loadBuffer(s TextSnapshot) {
 	ed.composeCaret, ed.composeSelected = 0, TextInputRange{}
 	ed.buf.setSnapshot(s)
 	ed.published = s
+	ed.ranges = ed.ranges[:0]
+	ed.apart = false
 	ed.caret = min(ed.caret, ed.buf.n)
 	ed.anchor = min(ed.anchor, ed.buf.n)
 	ed.visualSelection, ed.selected = false, nil
@@ -89,7 +91,6 @@ func bufferInputBase(c *context, value *TextBuffer, multiline bool) *node {
 	}
 	e.textClient = ed.client
 	ed.rebuild()
-	ed.ranges = ed.ranges[:0]
 	e.onValueInput(bufferInput)
 
 	return e

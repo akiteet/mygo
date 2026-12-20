@@ -3,6 +3,7 @@ package ui
 import (
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestTextRangeInlineObjectsMergeAndKey(t *testing.T) {
@@ -259,5 +260,170 @@ func TestTextInputSingleLineInlineObjectsAndPassword(t *testing.T) {
 	tt.Frame()
 	if len(drawnAt) != 0 {
 		t.Fatalf("expected no inline objects drawn in password mode, got %v", drawnAt)
+	}
+}
+
+func TestTextAreaInlineObjectsClickAndTypePreservesObjects(t *testing.T) {
+	const objRune = '\uFFFC'
+	widths := []float32{120, 96}
+	draft := string(objRune) + string(objRune)
+	showRanges := true
+	var area *node
+	var drawnAt []int
+
+	tt := coreNewTester(func(c *context) {
+		drawnAt = drawnAt[:0]
+		area = coreTextAreaBase(c, &draft).
+			Width(420).
+			Lines(1, 4).
+			FontSize(14).
+			AutoFocus()
+		if showRanges {
+			var ranges []TextRange
+			idx, obj := 0, 0
+			for _, r := range draft {
+				if r == objRune {
+					w := float32(96)
+					if obj < len(widths) {
+						w = widths[obj]
+					}
+					obj++
+					ranges = append(ranges, TextRange{
+						Start:         idx,
+						End:           idx + 1,
+						ObjectWidth:   w,
+						ObjectHeight:  17,
+						ObjectDescent: 5,
+						Atomic:        true,
+					})
+				}
+				idx++
+			}
+			area.TextRanges(ranges...)
+		}
+		area.DrawObjects(func(p *Painter, at int, r Rect) {
+			drawnAt = append(drawnAt, at)
+		})
+	}, 520, 180)
+	defer tt.rt.close()
+
+	tt.Frame()
+	if len(drawnAt) != 2 || drawnAt[0] != 0 || drawnAt[1] != 1 {
+		t.Fatalf("initial drawn objects = %v, want [0 1]", drawnAt)
+	}
+
+	// Single clicks across both wide inline objects must collapse the caret
+	// without dragging a selection across bare U+FFFC glyphs during settle().
+	ox, oy := area.x+area.st.editor.originX, area.y+area.st.editor.originY+10
+	cases := []struct {
+		dx   float32
+		want int
+	}{
+		{dx: 3, want: 0},
+		{dx: 15, want: 0},
+		{dx: 40, want: 0},
+		{dx: 80, want: 1},
+		{dx: 110, want: 1},
+		{dx: 140, want: 1},
+		{dx: 185, want: 2},
+		{dx: 260, want: 2},
+	}
+	for _, tc := range cases {
+		tt.Advance(time.Second)
+		tt.ClickAt(ox+tc.dx, oy)
+		a, b := area.TextSelection()
+		if a != tc.want || b != tc.want {
+			t.Fatalf("ClickAt dx=%v selected (%d, %d), want collapsed (%d, %d)", tc.dx, a, b, tc.want, tc.want)
+		}
+	}
+
+	// Clicking left half of card 0 (dx=40) and typing must insert before both cards.
+	tt.Advance(time.Second)
+	tt.ClickAt(ox+40, oy)
+	tt.Type("你好")
+	tt.Frame()
+	if draft != "你好"+string(objRune)+string(objRune) || len(drawnAt) != 2 || drawnAt[0] != 2 || drawnAt[1] != 3 {
+		t.Fatalf("after click dx=40 + type: draft=%q drawnAt=%v", draft, drawnAt)
+	}
+
+	// Reset and click right half of card 0 (dx=80): typing must insert between cards.
+	draft = string(objRune) + string(objRune)
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.ClickAt(ox+80, oy)
+	tt.Type("中")
+	tt.Frame()
+	if draft != string(objRune)+"中"+string(objRune) || len(drawnAt) != 2 || drawnAt[0] != 0 || drawnAt[1] != 2 {
+		t.Fatalf("after click dx=80 + type: draft=%q drawnAt=%v", draft, drawnAt)
+	}
+
+	// Stopping TextRanges clears inline objects cleanly on the next frame.
+	showRanges = false
+	tt.Frame()
+	if len(drawnAt) != 0 {
+		t.Fatalf("expected 0 drawn objects when TextRanges omitted, got %v", drawnAt)
+	}
+
+	// External text replacement clears shown ranges cleanly with no stale objects.
+	showRanges = true
+	draft = string(objRune) + string(objRune)
+	tt.Frame()
+	draft = "plain"
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.ClickAt(ox+20, oy)
+	tt.Frame()
+	if len(drawnAt) != 0 || draft != "plain" {
+		t.Fatalf("expected clean state after external replace: draft=%q drawnAt=%v", draft, drawnAt)
+	}
+}
+
+func TestTextAreaBufferInlineObjectsClickAndTypePreservesObjects(t *testing.T) {
+	const objRune = '\uFFFC'
+	buf := NewTextBuffer(string(objRune) + string(objRune))
+	var area *node
+	var drawnAt []int
+
+	tt := coreNewTester(func(c *context) {
+		drawnAt = drawnAt[:0]
+		area = coreTextAreaBufferBase(c, buf).
+			Width(420).
+			Lines(1, 4).
+			FontSize(14).
+			AutoFocus()
+		s := buf.String()
+		var ranges []TextRange
+		idx := 0
+		for _, r := range s {
+			if r == objRune {
+				ranges = append(ranges, TextRange{
+					Start:         idx,
+					End:           idx + 1,
+					ObjectWidth:   120,
+					ObjectHeight:  17,
+					ObjectDescent: 5,
+					Atomic:        true,
+				})
+			}
+			idx++
+		}
+		area.TextRanges(ranges...)
+		area.DrawObjects(func(p *Painter, at int, r Rect) {
+			drawnAt = append(drawnAt, at)
+		})
+	}, 520, 180)
+	defer tt.rt.close()
+
+	tt.Frame()
+	ox, oy := area.x+area.st.editor.originX, area.y+area.st.editor.originY+10
+	tt.Advance(time.Second)
+	tt.ClickAt(ox+40, oy)
+	if a, b := area.TextSelection(); a != 0 || b != 0 {
+		t.Fatalf("buffer ClickAt dx=40 selected (%d, %d), want (0, 0)", a, b)
+	}
+	tt.Type("前")
+	tt.Frame()
+	if got := buf.String(); got != "前"+string(objRune)+string(objRune) || len(drawnAt) != 2 || drawnAt[0] != 1 || drawnAt[1] != 2 {
+		t.Fatalf("buffer after click dx=40 + type: buf=%q drawnAt=%v", got, drawnAt)
 	}
 }
